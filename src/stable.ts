@@ -51,6 +51,15 @@ interface Pos {
 }
 interface Closed { id: string; symbol: string; reason: string; pnlUsd: number; feesUsd: number; closedAt: number }
 interface State { positions: Pos[]; closed: Closed[]; blacklist: Record<string, number> }
+interface ScanResult { pools: Snap[]; raw: number; rateLimited: boolean }
+
+class HttpError extends Error {
+  status: number;
+  constructor(status: number, msg: string) {
+    super(msg);
+    this.status = status;
+  }
+}
 
 function load(): State {
   try {
@@ -64,10 +73,12 @@ function save(s: State) {
   fs.writeFileSync(FILE, JSON.stringify(s, null, 1));
 }
 const state = load();
+let scanBackoffSec = 0;
+let nextScanAt = 0;
 
 async function gt(p: string): Promise<any[]> {
   const res = await fetch(`${BASE_URL}/${p}`, { headers: { accept: 'application/json' } });
-  if (!res.ok) throw new Error(`HTTP ${res.status} ${p.split('?')[0]}`);
+  if (!res.ok) throw new HttpError(res.status, `HTTP ${res.status} ${p.split('?')[0]}`);
   const j: any = await res.json();
   return Array.isArray(j.data) ? j.data : j.data ? [j.data] : [];
 }
@@ -103,7 +114,7 @@ function lpValue(L: number, p: number, pa: number, pb: number) {
   return L * (1 / sq(c) - 1 / sq(pb)) * p + L * (sq(c) - sq(pa));
 }
 
-async function scan(): Promise<Snap[]> {
+async function scan(): Promise<ScanResult> {
   const paths = [
     `dexes/uniswap-v3-base/pools?${INC}&sort=h24_volume_usd_desc&page=1`,
     `dexes/uniswap-v3-base/pools?${INC}&sort=h24_volume_usd_desc&page=2`,
@@ -113,24 +124,32 @@ async function scan(): Promise<Snap[]> {
     `search/pools?query=USDC%20USDbC&network=base&${INC}`,
   ];
   const out = new Map<string, Snap>();
+  let raw = 0;
+  let rateLimited = false;
   for (const p of paths) {
     try {
-      for (const x of await gt(p)) {
+      const data = await gt(p);
+      raw += data.length;
+      for (const x of data) {
         const s = parse(x, true);
         if (s) out.set(s.pool, s);
       }
     } catch (e) {
       log('scan hiba', (e as Error).message);
+      if (e instanceof HttpError && e.status === 429) {
+        rateLimited = true;
+        break;
+      }
     }
     await sleep(2000);
   }
-  return [...out.values()];
+  return { pools: [...out.values()], raw, rateLimited };
 }
 
 function eligible(s: Snap): string | null {
   if (!C.allowedFeesPct.some((f) => Math.abs(f - s.feePct) < 1e-9)) return `dijszint ${s.feePct}%`;
-  if (s.tvl < C.minLiquidityUsd) return 'alacsony likviditas';
-  if (s.vol24 < C.minVolumeUsd) return 'alacsony forgalom';
+  if (s.tvl < C.minLiquidityUsd) return `alacsony likviditas (${Math.round(s.tvl)}$)`;
+  if (s.vol24 < C.minVolumeUsd) return `alacsony forgalom (${Math.round(s.vol24)}$)`;
   if (Math.abs(s.price - 1) * 100 > C.maxEntryDevPct) return `ar elter az 1-tol (${s.price.toFixed(4)})`;
   if ((state.blacklist[s.pool] ?? 0) > Date.now()) return 'tiltolistan';
   return null;
@@ -152,11 +171,20 @@ function open(s: Snap) {
 }
 
 async function findAndOpen() {
-  const cands = await scan();
+  const { pools: cands, raw, rateLimited } = await scan();
+  if (rateLimited) {
+    scanBackoffSec = Math.min(scanBackoffSec ? scanBackoffSec * 2 : 120, 900);
+    nextScanAt = Date.now() + scanBackoffSec * 1000;
+    log(`429: a kovetkezo szkenneles ${scanBackoffSec} mp mulva`);
+  } else {
+    scanBackoffSec = 0;
+    nextScanAt = Date.now() + C.scanSec * 1000;
+  }
   const ok = cands
     .filter((s) => !state.positions.some((p) => p.pool === s.pool))
     .map((s) => ({ s, why: eligible(s) }));
-  log(`${cands.length} stabil-stabil pool, ${ok.filter((x) => !x.why).length} megfelelo`);
+  log(`szkenneles: ${raw} nyers pool, ${cands.length} stabil-stabil, ${ok.filter((x) => !x.why).length} megfelelo`);
+  for (const x of ok) if (x.why) log(`  elutasitva ${x.s.symbol} ${x.s.feePct}% (${x.s.pool.slice(0, 8)}): ${x.why}`);
   const good = ok
     .filter((x) => !x.why)
     .sort((a, b) => (b.s.vol24 * b.s.feePct) / b.s.tvl - (a.s.vol24 * a.s.feePct) / a.s.tvl);
@@ -175,7 +203,6 @@ async function manage() {
     snaps = new Map(data.map((x) => parse(x, false)).filter((x): x is Snap => !!x).map((x) => [x.pool, x]));
   } catch (e) {
     log('ar lekeres hiba', (e as Error).message);
-    await sleep(C.manageSec * 1000);
     return;
   }
   const now = Date.now();
@@ -224,16 +251,15 @@ function summary() {
 async function main() {
   log(`Indul: STABLE PAPER mod, Base, Uniswap v3, stabil-stabil, meret ${C.positionUsd}$, sav +-${C.rangeBps} bps`);
   if (process.env.LIVE === 'true') log('FIGYELEM: a stable mod csak paper; a LIVE be van allitva, de nem hasznalja');
-  let lastScan = 0;
   for (;;) {
     await manage();
     summary();
-    if (Date.now() - lastScan >= C.scanSec * 1000) {
-      lastScan = Date.now();
+    if (Date.now() >= nextScanAt) {
       try {
         await findAndOpen();
       } catch (e) {
         log('scan hiba', (e as Error).message);
+        nextScanAt = Date.now() + C.scanSec * 1000;
       }
     }
     await sleep(C.manageSec * 1000);
