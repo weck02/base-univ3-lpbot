@@ -35,6 +35,8 @@ export interface Position {
   openedAt: number;
   unfilledSince?: number;
   nftId?: string;
+  feesUsd?: number;
+  lastFeeAt?: number;
 }
 
 export interface ClosedRecord {
@@ -42,6 +44,7 @@ export interface ClosedRecord {
   symbol: string;
   reason: string;
   pnlUsd: number;
+  feesUsd?: number;
   closedAt: number;
 }
 
