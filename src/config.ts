@@ -29,6 +29,7 @@ export const cfg = {
   takeProfitPct: num('TAKE_PROFIT_PCT', 20),
   maxHoldHours: num('MAX_HOLD_HOURS', 48),
   unfilledRecenterMin: num('UNFILLED_RECENTER_MINUTES', 120),
+  recenterMinShiftTicks: num('RECENTER_MIN_SHIFT_TICKS', 120),
   dailyLossCapUsd: num('DAILY_LOSS_CAP_USD', 30),
   slippagePct: num('SLIPPAGE_PCT', 1),
   scanIntervalSec: num('SCAN_INTERVAL_SEC', 300),
