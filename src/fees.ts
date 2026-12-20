@@ -3,10 +3,11 @@ import { publicClient } from './chain';
 import type { Addr, Position } from './types';
 
 const liqAbi = parseAbi(['function liquidity() view returns (uint128)']);
-const HAIRCUT = process.env.FEE_HAIRCUT ? Number(process.env.FEE_HAIRCUT) : 0.7;
+const HAIRCUT = process.env.FEE_HAIRCUT ? Number(process.env.FEE_HAIRCUT) : 0.5;
 const cache = new Map<string, { t: number; perSec: number }>();
 
-// Becsult pool-forgalom USD/masodperc: az 1 oras es a 24 oras GeckoTerminal adat atlaga.
+// Konzervativ forgalombecsles: az 1 oras es a 24 oras USD/s rata KISEBBIKE (nem az atlag, nem a max).
+// Igy a lecsengo trending pool forgalma nem tulbecsult, a felfutoe sem.
 async function volumePerSec(pool: Addr): Promise<number> {
   const hit = cache.get(pool);
   if (hit && Date.now() - hit.t < 5 * 60_000) return hit.perSec;
@@ -14,16 +15,16 @@ async function volumePerSec(pool: Addr): Promise<number> {
   if (!res.ok) return hit?.perSec ?? 0;
   const json: any = await res.json();
   const v = json?.data?.attributes?.volume_usd ?? {};
-  const perSec = 0.5 * (Number(v.h1 ?? 0) / 3600) + 0.5 * (Number(v.h24 ?? 0) / 86400);
+  const perSec = Math.min(Number(v.h1 ?? 0) / 3600, Number(v.h24 ?? 0) / 86400);
   cache.set(pool, { t: Date.now(), perSec });
   return perSec;
 }
 
 /**
- * Paper mod dijszimulacio. Amig az ar a pozicio tartomanyaban van:
- *   dij = forgalom(dt) * dijszint * sajatL / (poolL + sajatL) * HAIRCUT
- * Tartomanyon kivul 0 dij. A HAIRCUT (alap 0.7, FEE_HAIRCUT env) a becslesi hibat es a
- * mas tickeken lezajlo forgalmat konzervativan csokkenti. Live modban a dijat a collect() adja.
+ * Konzervativ paper dijszimulacio. Csak akkor jar dij, ha az ar a tartomanyban van:
+ *   dij = min(forgalom_1h, forgalom_24h) * dt * dijszint * sajatL / (poolL + sajatL) * HAIRCUT
+ * HAIRCUT alapertek 0.5: a forgalom nagy resze mas tickeken, bot/wash tradingbol vagy
+ * a pozicio elott/utan zajlik, ezert csak a fele szamit. Live modban a collect() adja a tenyleges dijat.
  */
 export async function accrueFees(p: Position, tick: number, now = Date.now()) {
   const last = p.lastFeeAt ?? p.openedAt;
