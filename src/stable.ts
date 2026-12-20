@@ -11,6 +11,7 @@ const C = {
   maxPositions: env('STABLE_MAX_POSITIONS', 3),
   rangeBps: env('STABLE_RANGE_BPS', 10),
   depegExitPct: env('STABLE_DEPEG_EXIT_PCT', 0.5),
+  depegStrikes: env('STABLE_DEPEG_STRIKES', 2),
   maxEntryDevPct: env('STABLE_MAX_ENTRY_DEV_PCT', 0.2),
   outOfRangeMin: env('STABLE_OUT_OF_RANGE_MIN', 60),
   minLiquidityUsd: env('STABLE_MIN_LIQUIDITY_USD', 500_000),
@@ -38,7 +39,8 @@ const STABLES = new Set(
     .map((s) => s.trim().toLowerCase()),
 );
 
-const BASE_URL = 'https://api.geckoterminal.com/api/v2/networks/base';
+const API = 'https://api.geckoterminal.com/api/v2';
+const BASE_URL = `${API}/networks/base`;
 const INC = 'include=base_token,quote_token,dex';
 const FILE = path.join(process.cwd(), 'data', 'stable_state.json');
 
@@ -46,7 +48,7 @@ interface Snap { pool: string; symbol: string; feePct: number; tvl: number; vol1
 interface Pos {
   id: string; pool: string; symbol: string; feePct: number;
   p0: number; pa: number; pb: number; L: number; sizeUsd: number;
-  openedAt: number; lastAt: number; outSince?: number;
+  openedAt: number; lastAt: number; outSince?: number; depegStrikes?: number;
   feesUsd: number; netUsd: number; status: string;
 }
 interface Closed { id: string; symbol: string; reason: string; pnlUsd: number; feesUsd: number; closedAt: number }
@@ -76,8 +78,10 @@ const state = load();
 let scanBackoffSec = 0;
 let nextScanAt = 0;
 
+// Az '/' jellel kezdodo utvonal az API gyokerehez kepest ertendo (pl. /search/pools), a tobbi a networks/base ala kerul.
 async function gt(p: string): Promise<any[]> {
-  const res = await fetch(`${BASE_URL}/${p}`, { headers: { accept: 'application/json' } });
+  const url = p.startsWith('/') ? `${API}${p}` : `${BASE_URL}/${p}`;
+  const res = await fetch(url, { headers: { accept: 'application/json' } });
   if (!res.ok) throw new HttpError(res.status, `HTTP ${res.status} ${p.split('?')[0]}`);
   const j: any = await res.json();
   return Array.isArray(j.data) ? j.data : j.data ? [j.data] : [];
@@ -119,9 +123,9 @@ async function scan(): Promise<ScanResult> {
     `dexes/uniswap-v3-base/pools?${INC}&sort=h24_volume_usd_desc&page=1`,
     `dexes/uniswap-v3-base/pools?${INC}&sort=h24_volume_usd_desc&page=2`,
     `dexes/uniswap-v3-base/pools?${INC}&sort=h24_volume_usd_desc&page=3`,
-    `search/pools?query=USDC%20USDT&network=base&${INC}`,
-    `search/pools?query=USDC%20DAI&network=base&${INC}`,
-    `search/pools?query=USDC%20USDbC&network=base&${INC}`,
+    `/search/pools?query=USDC%20USDT&network=base&${INC}`,
+    `/search/pools?query=USDC%20DAI&network=base&${INC}`,
+    `/search/pools?query=USDC%20USDbC&network=base&${INC}`,
   ];
   const out = new Map<string, Snap>();
   let raw = 0;
@@ -224,8 +228,9 @@ async function manage() {
     p.netUsd = valueUsd * (1 - C.exitSlipBps / 10_000) + p.feesUsd - C.roundtripUsd;
     p.status = inRange ? 'tartomanyban' : 'tartomanyon kivul';
 
+    p.depegStrikes = Math.abs(s.price - 1) * 100 > C.depegExitPct ? (p.depegStrikes ?? 0) + 1 : 0;
     let reason: string | undefined;
-    if (Math.abs(s.price - 1) * 100 > C.depegExitPct) reason = `depeg (${s.price.toFixed(4)})`;
+    if (p.depegStrikes >= C.depegStrikes) reason = `depeg (${s.price.toFixed(4)}, ${p.depegStrikes} egymas utani meres)`;
     else if (p.outSince && now - p.outSince > C.outOfRangeMin * 60_000) reason = `${C.outOfRangeMin} perce tartomanyon kivul`;
     if (!reason) continue;
     const pnl = p.netUsd - p.sizeUsd;
