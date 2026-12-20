@@ -13,6 +13,9 @@ const state = loadState();
 const Q = 10 ** QUOTE_DECIMALS;
 const log = (...a: unknown[]) => console.log(new Date().toISOString(), ...a);
 
+// Utolso ismert allapot pozicionkent: netto ertek WETH-ben es a tartomanyhoz viszonyitott helyzet
+const snaps = new Map<string, { valueEth: number; status: 'tartomanyban' | 'var' | 'kitoltve' }>();
+
 async function manage() {
   try {
     await refreshEthUsd();
@@ -29,12 +32,15 @@ async function manage() {
       const full = isFullyQuote(tick, p.tickLower, p.tickUpper, p.quoteIsToken0);
       if (full && !p.unfilledSince) p.unfilledSince = Date.now();
       if (!full) p.unfilledSince = undefined;
+      const inRange = tick >= p.tickLower && tick < p.tickUpper;
+      snaps.set(p.id, { valueEth: value, status: inRange ? 'tartomanyban' : full ? 'var' : 'kitoltve' });
       const reason = exitReason(p, tick, value);
       if (!reason) continue;
       const out = p.live ? await closePosition(p, tick) : value;
       const pnlEth = out - Number(p.quoteInRaw) / Q;
       const pnlUsd = pnlEth * ethUsd();
       state.positions = state.positions.filter((x) => x.id !== p.id);
+      snaps.delete(p.id);
       state.closed.push({ id: p.id, symbol: p.symbol, reason, pnlUsd, pnlEth, feesUsd: fees, closedAt: Date.now() });
       log(`KILEPES ${p.symbol} (${p.live ? 'LIVE' : 'PAPER'}): ${reason}, netto PnL ${pnlEth.toFixed(5)} WETH (${pnlUsd.toFixed(2)} USD), szimulalt dij ${fees.toFixed(2)} USD`);
     } catch (e) {
@@ -44,11 +50,38 @@ async function manage() {
   saveState(state);
 }
 
+/**
+ * Az allapotok: tartomanyban = az ar a tartomanyban van (dijat termel), var = az ar a tartomanyon kivul van es a pozicio
+ * csak WETH (meg nem toltodott ki), kitoltve = az ar atment a tartomanyon, a pozicio teljesen tokenre valtott.
+ * A nem realizalt PnL a paper modban a netto ertek (kilepesi koltseg, csuszas, gas es dij levonva/hozzaadva).
+ */
 function summary() {
-  const open = state.positions.map((p) => `${p.symbol}:${(p.feesUsd ?? 0).toFixed(3)}$`).join(' ');
   const realized = state.closed.reduce((s, c) => s + c.pnlUsd, 0);
   const fees = state.closed.reduce((s, c) => s + (c.feesUsd ?? 0), 0);
-  log(`Osszegzes: nyitott ${state.positions.length} [dij: ${open || '-'}], lezart ${state.closed.length}, realizalt netto PnL ${realized.toFixed(2)}$ (ebbol dij ${fees.toFixed(2)}$)`);
+  const counts = { tartomanyban: 0, var: 0, kitoltve: 0 };
+  let unrealEth = 0;
+  const detail: string[] = [];
+  for (const p of state.positions) {
+    const s = snaps.get(p.id);
+    const fee = (p.feesUsd ?? 0).toFixed(3);
+    if (!s) {
+      detail.push(`${p.symbol} ? dij ${fee}$`);
+      continue;
+    }
+    const costEth = Number(p.quoteInRaw) / Q;
+    const pnlEth = s.valueEth - costEth;
+    unrealEth += pnlEth;
+    counts[s.status]++;
+    detail.push(`${p.symbol} ${s.status} ${((pnlEth / costEth) * 100).toFixed(2)}% dij ${fee}$`);
+  }
+  let unrealTxt = '-';
+  try {
+    unrealTxt = `${unrealEth.toFixed(5)} WETH (${(unrealEth * ethUsd()).toFixed(2)}$)`;
+  } catch {
+    // ETH ar meg nincs betoltve
+  }
+  log(`Osszegzes: nyitott ${state.positions.length} (tartomanyban ${counts.tartomanyban}, var ${counts.var}, kitoltve ${counts.kitoltve}), lezart ${state.closed.length}, realizalt netto PnL ${realized.toFixed(2)}$ (ebbol dij ${fees.toFixed(2)}$), nem realizalt netto PnL ${unrealTxt}`);
+  if (detail.length) log(`  ${detail.join(' | ')}`);
 }
 
 async function findAndOpen() {
