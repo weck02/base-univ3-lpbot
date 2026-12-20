@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "start": "tsx src/index.ts",
+    "start:stable": "tsx src/stable.ts",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
