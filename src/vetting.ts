@@ -19,7 +19,7 @@ export async function readPool(pool: Addr): Promise<PoolInfo> {
     fee: Number(fee),
     tickSpacing: Number(spacing),
     tick: Number(slot0[1]),
-    usdcIsToken0: String(token0).toLowerCase() === ADDR.usdc.toLowerCase(),
+    quoteIsToken0: String(token0).toLowerCase() === ADDR.weth.toLowerCase(),
   };
 }
 

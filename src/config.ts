@@ -7,10 +7,10 @@ export const ADDR = {
   factory: '0x33128a8fC17869897dcE68Ed026d694621f6FDfD',
   quoter: '0x3d4e44Eb1374240CE5F1B871ab261CD16335B76a',
   router: '0x2626664c2603336E57B271c5C0b26F421741e481',
-  usdc: '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913',
+  weth: '0x4200000000000000000000000000000000000006',
 } as const;
 
-export const USDC_DECIMALS = 6;
+export const QUOTE_DECIMALS = 18;
 
 export const cfg = {
   live: process.env.LIVE === 'true',

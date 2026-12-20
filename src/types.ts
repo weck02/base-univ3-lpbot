@@ -17,7 +17,7 @@ export interface PoolInfo {
   fee: number;
   tickSpacing: number;
   tick: number;
-  usdcIsToken0: boolean;
+  quoteIsToken0: boolean;
 }
 
 export interface Position {
@@ -26,12 +26,13 @@ export interface Position {
   pool: Addr;
   token: Addr;
   symbol: string;
-  usdcIsToken0: boolean;
+  quoteIsToken0: boolean;
   fee: number;
   tickLower: number;
   tickUpper: number;
   liquidity: string;
-  usdcInRaw: string;
+  quoteInRaw: string;
+  ethUsdAtOpen?: number;
   openedAt: number;
   unfilledSince?: number;
   nftId?: string;
@@ -44,6 +45,7 @@ export interface ClosedRecord {
   symbol: string;
   reason: string;
   pnlUsd: number;
+  pnlEth?: number;
   feesUsd?: number;
   closedAt: number;
 }
